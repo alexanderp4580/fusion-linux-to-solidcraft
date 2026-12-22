@@ -1,0 +1,8 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "script",
+  "author": "",
+  "description": { "": "Report and export what a design without visible solids holds. Saves no design." },
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

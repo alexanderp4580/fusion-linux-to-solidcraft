@@ -1,0 +1,467 @@
+diff --git a/fusion/ExtractTimeline/ExtractTimeline.py b/fusion/ExtractTimeline/ExtractTimeline.py
+index 46ae7dc..658e347 100644
+--- a/fusion/ExtractTimeline/ExtractTimeline.py
++++ b/fusion/ExtractTimeline/ExtractTimeline.py
+@@ -326,6 +326,90 @@ def load_buckets():
+     raise ImportError("f2s_buckets.py is missing next to ExtractTimeline.py: run install.sh again")
+ 
+ 
++
++# strict-converter patch
++def precise_properties(b):
++    try:
++        return b.getPhysicalProperties(adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy)
++    except Exception:
++        return b.physicalProperties
++
++
++def precise_box(o):
++    try:
++        return o.preciseBoundingBox
++    except Exception:
++        return o.boundingBox
++
++
++def describe_source(src):
++    if src is None:
++        return {"kind": None}
++    kind = type(src).__name__
++    if kind == "BRepEdge":
++        rec = edge_ref(src)
++    elif kind == "BRepFace":
++        rec = face_ref(src)
++    else:
++        rec = {"name": get(src, "name")}
++        owner = get(src, "parentSketch")
++        if owner is not None:
++            rec["sketch"] = get(owner, "name")
++        tok = token_of(src)
++        if tok:
++            rec["token"] = tok
++    rec["kind"] = kind
++    return rec
++
++
++def sketch_plane_record(sk):
++    out = {}
++    try:
++        ref = sk.referencePlane
++    except Exception as e:
++        out["plane_ref_error"] = "{}: {}".format(type(e).__name__, str(e)[:200])
++        return out
++    plane = {"kind": type(ref).__name__}
++    if plane["kind"] == "BRepFace":
++        plane.update(face_ref(ref))
++    else:
++        plane["name"] = get(ref, "name")
++    out["plane_ref"] = plane
++    return out
++
++
++def sketch_rollback_records(sk, index):
++    def read():
++        out = {}
++        sources = {}
++        curves = get(sk, "sketchCurves")
++        for attr in ("sketchLines", "sketchCircles", "sketchArcs", "sketchEllipses", "sketchFittedSplines",
++                     "sketchFixedSplines", "sketchControlPointSplines", "sketchConicCurves"):
++            coll = get(curves, attr)
++            for i in range(coll.count if coll is not None else 0):
++                c = coll.item(i)
++                if get(c, "isReference"):
++                    sources[token_of(c)] = describe_source(get(c, "referencedEntity"))
++        out["reference_sources"] = sources
++        return out
++    found = rolled_back_to(index, lambda: sketch_plane_record(sk)) or {}
++    found.update(rolled_back_to(index + 1, read) or {})
++    return found
++
++
++def faces_snapshot():
++    root = _ROLLBACK["design"].rootComponent
++    bodies = [root.bRepBodies.item(i) for i in range(root.bRepBodies.count)]
++    for occ in root.allOccurrences:
++        bodies.extend(occ.bRepBodies.item(i) for i in range(occ.bRepBodies.count))
++    return {"{}/{}".format(b.parentComponent.name, b.name): [face_ref(f) for f in b.faces]
++            for b in bodies if b.isSolid}
++
++
++def edge_records(s):
++    return [edge_ref(e) for e in as_items(get(s, "edges") or [])]
++
++
+ def measure(design):
+     """Volume, area, body count and bounding box of the model as it stands right now.
+ 
+@@ -359,11 +443,11 @@ def measure(design):
+                 continue
+             if get(b, "isVisible") is False or get(b, "isLightBulbOn") is False:
+                 continue
+-            props = b.physicalProperties
++            props = precise_properties(b)
+             volume_cm3 += props.volume
+             area_cm2 += props.area
+             counted += 1
+-            bb = b.boundingBox
++            bb = precise_box(b)
+             for k, (mn, mx) in enumerate(((bb.minPoint.x, bb.maxPoint.x),
+                                           (bb.minPoint.y, bb.maxPoint.y),
+                                           (bb.minPoint.z, bb.maxPoint.z))):
+@@ -429,7 +513,7 @@ def edge_sets(ent):
+             pts = picks(get(s, "edges") or [], "pointOnEdge")
+             if not pts:
+                 continue
+-            rec = {"edge_points": pts, "kind": type(s).__name__}
++            rec = {"edge_points": pts, "kind": type(s).__name__, "edge_refs": edge_records(s)}
+             for key, names in (("radius", ("radius", "radiusOne")),
+                                ("radius2", ("radiusTwo",)),
+                                ("distance", ("distance", "distanceOne")),
+@@ -714,7 +798,7 @@ def surface_of(face):
+ 
+ def bbox_of(o):
+     try:
+-        bb = o.boundingBox
++        bb = precise_box(o)
+         return [pt(bb.minPoint), pt(bb.maxPoint)]
+     except Exception:
+         return None
+@@ -738,7 +822,7 @@ def body_ref(b, full=True):
+         pass
+     if full:
+         try:
+-            pp = b.physicalProperties
++            pp = precise_properties(b)
+             r["volume_mm3"] = round(pp.volume * 1000.0, 6)
+             r["area_mm2"] = round(pp.area * 100.0, 6)
+             r["center_of_mass"] = pt(pp.centerOfMass)
+@@ -1705,6 +1789,88 @@ def _linked_records(root, top):
+     return recs
+ 
+ 
++
++# strict-converter patch 4
++import hashlib
++
++_BODY_CACHE = {}
++
++
++def placement_of(occ):
++    chain = []
++    while occ is not None:
++        chain.append(tuple(round(v, 9) for v in occ.transform2.asArray()))
++        occ = occ.assemblyContext
++    return tuple(chain)
++
++
++SHAPE_VALUES = ("origin", "center", "normal", "axis", "direction", "majorAxis", "referenceVector", "radius",
++                "majorRadius", "minorRadius", "majorAxisRadius", "minorAxisRadius", "halfAngle", "startPoint",
++                "endPoint", "startAngle", "endAngle")
++
++
++def plain(value):
++    if value is None or isinstance(value, (bool, int, str)):
++        return value
++    if isinstance(value, float):
++        return value.hex()
++    if hasattr(value, "asArray"):
++        return plain(value.asArray())
++    return [plain(item) for item in value]
++
++
++def definition(shape):
++    if hasattr(shape, "getData"):
++        return [shape.objectType, plain(shape.getData())]
++    values = [[n, plain(getattr(shape, n))] for n in SHAPE_VALUES if hasattr(shape, n)]
++    if not values:
++        raise ValueError("unknown geometry " + shape.objectType)
++    return [shape.objectType] + values
++
++
++def shape_hash(b):
++    """Fusion gives some rebuilt bodies a new revisionId at every step although nothing changed."""
++    try:
++        parts = [[definition(f.geometry), f.isParamReversed, f.loops.count, f.edges.count] for f in b.faces]
++        parts.append([definition(e.geometry) for e in b.edges])
++        parts.append([plain(v.geometry) for v in b.vertices])
++        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
++    except Exception:
++        return None
++
++
++def body_key(identity, b, occ):
++    try:
++        return (identity, b.parentComponent.name, b.name, placement_of(occ)) if identity else None
++    except Exception:
++        return None
++
++
++def body_record(b, occ=None):
++    revision = body_key(get(b, "revisionId"), b, occ)
++    known, shape = _BODY_CACHE.get(revision), None
++    if known is None:
++        shape = body_key(shape_hash(b), b, occ)
++        known = _BODY_CACHE.get(shape)
++    if known is None:
++        known = body_ref(b)
++        if "volume_mm3" not in known:
++            return known
++    for key in (revision, shape):
++        if key:
++            _BODY_CACHE[key] = known
++    return dict(known, solid=bool(get(b, "isSolid")), visible=bool(get(b, "isVisible")))
++
++
++def step_progress(index, count, name):
++    design = os.path.basename(_DEST.get("base") or "")
++    try:
++        with open(os.path.join(OUT_DIR, "progress.txt"), "a", encoding="utf-8") as fh:
++            fh.write("{}  {}  step {} / {}  {}\n".format(time.strftime("%H:%M:%S"), design, index + 1, count, name or ""))
++    except Exception:
++        pass
++
++
+ def bodies_now(design):
+     """Every body of the model as it stands, so a step can be compared body by body.
+ 
+@@ -1719,11 +1885,11 @@ def bodies_now(design):
+     try:
+         root = design.rootComponent
+         for i in range(root.bRepBodies.count):
+-            out.append(body_ref(root.bRepBodies.item(i)))
++            out.append(body_record(root.bRepBodies.item(i)))
+         own, tops = _own_and_tops(root)
+         for occ in own:
+             for i in range(occ.bRepBodies.count):
+-                out.append(body_ref(occ.bRepBodies.item(i)))
++                out.append(body_record(occ.bRepBodies.item(i), occ))
+                 if len(out) > X_BODY_CAP:
+                     return {"skipped": "more than {} bodies".format(X_BODY_CAP)}
+         for top in tops:
+@@ -1922,6 +2088,13 @@ def sketch_texts(sk):
+ # sketches
+ # ---------------------------------------------------------------------------
+ 
++
++# strict-converter patch 3
++def lock_state(entity, rec):
++    rec["fixed"] = bool(get(entity, "isFixed"))
++    rec["linked"] = bool(get(entity, "isLinked"))
++
++
+ def sketch_curves(sk):
+     out = []
+     try:
+@@ -1943,7 +2116,8 @@ def sketch_curves(sk):
+             continue
+         for i in range(coll.count):
+             c = coll.item(i)
+-            rec = {"type": kind, "construction": bool(get(c, "isConstruction"))}
++            rec = {"type": kind, "construction": bool(get(c, "isConstruction")), "reference": bool(get(c, "isReference"))}
++            lock_state(c, rec)
+             tok = token_of(c)
+             if tok:
+                 rec["token"] = tok
+@@ -2054,6 +2228,7 @@ def sketch_curves(sk):
+                     except Exception as e:
+                         rec["points_error"] = str(e)[:120]
+                     spline_exact(c, rec)
++                    spline_point_tokens(c, rec)
+             except Exception as e:
+                 rec["read_error"] = str(e)
+             out.append(rec)
+@@ -2136,6 +2311,86 @@ def refs_of(obj):
+     return out
+ 
+ 
++
++# strict-converter patch 2
++def tokens_of(coll):
++    out = []
++    try:
++        for q in as_items(coll):
++            t = token_of(q)
++            if t:
++                out.append(t)
++    except Exception:
++        pass
++    return out
++
++
++def param_expr(p):
++    try:
++        return {"expression": p.expression, "value": p.value}
++    except Exception:
++        return None
++
++
++def constraint_details(c):
++    """What a generating constraint (offset, circular or rectangular pattern) needs to be made again."""
++    kind = type(c).__name__
++    rec = {}
++    try:
++        if kind == "OffsetConstraint":
++            rec["parents"] = tokens_of(get(c, "parentCurves"))
++            rec["children"] = tokens_of(get(c, "childCurves"))
++            rec["distance_cm"] = get(c, "distance")
++            rec["topology_matched"] = bool(get(c, "isTopologyMatched"))
++            dim = get(c, "dimension")
++            if dim is not None:
++                rec["distance"] = param_expr(get(dim, "parameter"))
++        elif kind == "CircularPatternConstraint":
++            rec["entities"] = tokens_of(get(c, "entities"))
++            rec["created"] = tokens_of(get(c, "createdEntities"))
++            rec["center_point"] = token_of(get(c, "centerPoint"))
++            rec["quantity"] = param_expr(get(c, "quantity"))
++            rec["total_angle"] = param_expr(get(c, "totalAngle"))
++            rec["symmetric"] = bool(get(c, "isSymmetric"))
++        elif kind == "RectangularPatternConstraint":
++            rec["entities"] = tokens_of(get(c, "entities"))
++            rec["created"] = tokens_of(get(c, "createdEntities"))
++            rec["direction_one"] = token_of(get(c, "directionOneEntity"))
++            rec["direction_two"] = token_of(get(c, "directionTwoEntity"))
++            rec["quantity_one"] = param_expr(get(c, "quantityOne"))
++            rec["quantity_two"] = param_expr(get(c, "quantityTwo"))
++            rec["distance_one"] = param_expr(get(c, "distanceOne"))
++            rec["distance_two"] = param_expr(get(c, "distanceTwo"))
++            rec["distance_type"] = get(c, "distanceType")
++            rec["symmetric_one"] = bool(get(c, "isSymmetricInDirectionOne"))
++            rec["symmetric_two"] = bool(get(c, "isSymmetricInDirectionTwo"))
++    except Exception as e:
++        rec["details_error"] = str(e)[:120]
++    return rec
++
++
++def offset_dimension_details(d):
++    rec = {}
++    try:
++        oc = get(d, "offsetConstraint")
++        if oc is not None:
++            rec["offset_parents"] = tokens_of(get(oc, "parentCurves"))
++            rec["offset_children"] = tokens_of(get(oc, "childCurves"))
++    except Exception as e:
++        rec["details_error"] = str(e)[:120]
++    return rec
++
++
++def spline_point_tokens(c, rec):
++    for attr, key in (("startSketchPoint", "start"), ("endSketchPoint", "end")):
++        t = token_of(get(c, attr))
++        if t:
++            rec.setdefault("point_tokens", {})[key] = t
++    listed = tokens_of(get(c, "fitPoints", "controlPoints"))
++    if listed:
++        rec["point_token_list"] = listed
++
++
+ def sketch_constraints(sk):
+     out = []
+     try:
+@@ -2147,6 +2402,7 @@ def sketch_constraints(sk):
+         name = type(c).__name__
+         name = re.sub(r"^.*?([A-Za-z]+)Constraint$", r"\1", name) or name
+         rec = {"type": name.lower()}
++        rec.update(constraint_details(c))
+         refs = refs_of(c)
+         if refs:
+             rec["refs"] = refs
+@@ -2170,6 +2426,7 @@ def sketch_dimensions(sk):
+             rec["name"] = p.name
+         except Exception:
+             pass
++        rec.update(offset_dimension_details(d))
+         refs = refs_of(d)
+         if refs:
+             rec["refs"] = refs
+@@ -2202,6 +2459,7 @@ def sketch_points(sk):
+             pass
+         try:
+             rec["construction"] = bool(get(p, "isConstruction"))
++            lock_state(p, rec)
+         except Exception:
+             pass
+         if rec:
+@@ -2209,6 +2467,28 @@ def sketch_points(sk):
+     return out
+ 
+ 
++
++# strict-converter patch 5
++def direct_sketches(design):
++    records, parts = [], design.allComponents
++    components = [parts.item(i) for i in range(parts.count)]
++    if any(c.bRepBodies.count or c.meshBodies.count for c in components):
++        return records
++    for component in components:
++        for i in range(component.sketches.count):
++            sketch = describe_sketch(component.sketches.item(i))
++            records.append({"index": len(records), "name": sketch["name"], "entity": "Sketch", "sketch": sketch,
++                            "parent_component": component.name, "bodies_after": []})
++    return records
++
++
++def record_direct_sketches(design, doc):
++    records = direct_sketches(design)
++    if records:
++        doc["timeline"] = records
++        doc["timeline_count"] = doc["marker_position"] = len(records)
++
++
+ def describe_sketch(sk):
+     rec = {
+         "name": get(sk, "name"),
+@@ -2647,6 +2927,14 @@ def describe_feature(ent, index=None):
+             rec["face_points"] = pts
+             rec["face_pick_source"] = src
+ 
++    if "DeleteFace" in kind:
++        before = rolled_back_to(index, faces_snapshot)
++        after = rolled_back_to(index + 1, faces_snapshot)
++        if before is not None and after is not None:
++            rec["delete_face_context"] = {"before": before, "after": after}
++        else:
++            rec["deleted_faces_missing"] = True
++
+     if "Draft" in kind or "Shell" in kind:
+         # ALWAYS roll these back, even when the finished body did answer. The feature reshaped
+         # the faces it was given, so a point read afterwards lies on the tilted face, not the
+@@ -2761,6 +3049,7 @@ def describe_feature(ent, index=None):
+     # Sketches carry their whole contents.
+     if kind == "Sketch":
+         rec["sketch"] = describe_sketch(ent)
++        rec["sketch"].update(sketch_rollback_records(ent, index))
+ 
+     if kind == "Occurrence":
+         rec.update(describe_occurrence(ent))
+@@ -2940,6 +3229,7 @@ def describe_design(design, data_file, parts):
+     try:
+         tl = design.timeline
+         _ROLLBACK["timeline"] = tl
++        _ROLLBACK["design"] = design
+         # Crosslink 2026-11-14: a design with mesh features (MeshConvert, MeshReduce...) is never
+         # rolled back. Moving the marker makes Fusion redo the mesh conversion on the way back,
+         # which took over 20 minutes at 100 % CPU on one 135-body design, and such a design has
+@@ -3000,6 +3290,7 @@ def describe_design(design, data_file, parts):
+         _INPUTS.update(s=0.0, new=0, reused=0)
+         prev = {"bodies": [], "meshes": []}   # as they stood after the step before
+         del _PENDING_EXTRA[:]
++        _BODY_CACHE.clear()
+         _EXPORT_S["s"] = 0.0
+         for i in range(tl.count):
+             if i % 50 == 49:
+@@ -3010,6 +3301,7 @@ def describe_design(design, data_file, parts):
+                 rec["name"] = tobj.name
+             except Exception:
+                 pass
++            step_progress(i, tl.count, rec.get("name"))
+             try:
+                 rec["rolled_back"] = not tobj.isSnapshot and False
+             except Exception:
+@@ -3197,6 +3489,8 @@ def describe_design(design, data_file, parts):
+             doc["timeline"].append(rec)
+     except Exception as e:
+         doc["timeline_error"] = str(e)
++    if not doc["timeline"]:
++        record_direct_sketches(design, doc)
+ 
+     if _CHUNK["pending"]:
+         doc["states_pending"] = _CHUNK["pending"]

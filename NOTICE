@@ -1,0 +1,13 @@
+fusion-linux-to-solidcraft
+
+This project builds on fusion-to-solidcraft
+(https://github.com/kreuzhofer/fusion-to-solidcraft), commit ab6bd5a.
+Copyright 2026 Total Overwatch Productions LLC and the fusion-to-solidcraft contributors.
+Licensed under the Apache License, Version 2.0.
+
+fusion/extract-timeline.patch modifies fusion/ExtractTimeline/ExtractTimeline.py from that project.
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Not affiliated with or endorsed by Autodesk, Inc. or Tangency Labs. Autodesk and Fusion are
+trademarks of Autodesk, Inc. SolidCraft is a product of Tangency Labs.

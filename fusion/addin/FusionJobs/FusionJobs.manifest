@@ -1,0 +1,10 @@
+{
+    "autodeskProduct": "Fusion",
+    "type": "addin",
+    "author": "fusion-linux-to-solidcraft",
+    "description": { "": "Runs installed Fusion scripts from a request file, with no dialogs, so migrations need nobody at the screen. Remove this folder to switch it off." },
+    "version": "0.1",
+    "runOnStartup": true,
+    "supportedOS": "windows|mac",
+    "editEnabled": true
+}

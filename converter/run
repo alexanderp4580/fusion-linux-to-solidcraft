@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+exec podman run --rm --network host -e GOTOOLCHAIN=local -e GOCACHE=/cache/build -e GOPATH=/cache/mod -e CGO_ENABLED=0 -v fusion-solidcraft-go-cache:/cache -v "$root:/workspace" -w /workspace/converter docker.io/library/golang:1.27.4-bookworm@sha256:8c4f7ee39e95f12739404475e5be21f2be462ddeb4470eb0f88f5edbd330a375 "$@"

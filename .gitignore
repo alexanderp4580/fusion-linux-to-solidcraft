@@ -1,0 +1,5 @@
+data/
+.local/
+converter/bin/
+__pycache__/
+*.pyc

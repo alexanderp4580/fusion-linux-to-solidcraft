@@ -1,0 +1,13 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+    - gocyclo
+    - ineffassign
+  settings:
+    gocyclo:
+      min-complexity: 20
